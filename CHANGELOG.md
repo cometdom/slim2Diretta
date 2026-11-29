@@ -2,6 +2,12 @@
 
 All notable changes to slim2diretta are documented in this file.
 
+## v1.4.35 (2026-11-29)
+
+### Fixed
+
+- **Unbounded blocking in `HttpStreamClient::connect()` could freeze the whole Slimproto command loop.** Both the TCP handshake and the HTTP header read ran with no timeout at all — a relay that accepted the connection and then sent nothing would stall the single Slimproto command-dispatch thread indefinitely, since this `connect()` runs inline on it (including for a gapless next-track pre-connect while a track is already playing). Because that same thread reads every subsequent Slimproto frame, no command — `Stop` included — would be processed until the peer either responded or the TCP stack gave up on its own, with no bound either way. Found while checking whether DirettaRendererUPnP's PR #101 (a stalled-gapless-preload fix for `Stop`) applied here too — it doesn't directly (slim2diretta has no background preload thread or shared future to port that fix onto), but the underlying risk — an unbounded next-track network read blocking `Stop` — is the same category of problem. Fixed with a non-blocking `connect()` bounded by `poll()` (5s) and a `poll()`-gated header read with an overall deadline (10s, not just a per-byte one, so a peer trickling bytes slowly still eventually times out). Verified: a loopback listener that accepts and then stays silent now fails after ~10s instead of hanging; a normal fast HTTP/ICY response still connects in ~0ms with headers and `icy-metaint` parsed correctly; full build and manual smoke test clean. Not yet confirmed against a real stalled relay in the field — no such report exists for slim2diretta, this was found by inspection while reviewing the DRUP fix.
+
 ## v1.4.34 (2026-11-23)
 
 ### Fixed

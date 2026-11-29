@@ -16,9 +16,28 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <poll.h>
+#include <fcntl.h>
 
+#include <chrono>
 #include <cstring>
 #include <algorithm>
+
+namespace {
+// connect() and the header read both run inline on the slimproto command
+// thread, including for a gapless next-track pre-connect while a track is
+// already playing (see onStream's STRM_START handler in main.cpp). Without
+// a bound, a peer that accepts the TCP connection and then sends nothing
+// would stall this one thread forever, and since it is the same thread that
+// reads every subsequent slimproto frame, no command -- Stop included --
+// would be processed until it gave up on its own. Neither stage had any
+// timeout before (DirettaRendererUPnP PR #101 fixed the analogous problem
+// in its own, differently-architected background preload thread; this is
+// the same category of risk, found while checking whether that fix applied
+// here too -- it doesn't directly, since there is no shared future/cancel
+// token to port, just an unbounded recv()).
+constexpr int kConnectTimeoutMs = 5000;
+constexpr int kHeaderTimeoutMs = 10000;
+}  // namespace
 
 HttpStreamClient::HttpStreamClient() = default;
 
@@ -64,12 +83,43 @@ bool HttpStreamClient::connect(const std::string& serverIp, uint16_t serverPort,
 
     LOG_DEBUG("[HTTP] Connecting to " << serverIp << ":" << serverPort);
 
-    if (::connect(m_socket, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
+    // Non-blocking connect, bounded by poll(): see kConnectTimeoutMs's comment
+    // above for why an unbounded connect() here is worse than it looks.
+    int origFlags = fcntl(m_socket, F_GETFL, 0);
+    fcntl(m_socket, F_SETFL, origFlags | O_NONBLOCK);
+
+    int connectRc = ::connect(m_socket, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+    if (connectRc < 0 && errno != EINPROGRESS) {
         LOG_ERROR("[HTTP] Connection failed: " << strerror(errno));
         close(m_socket);
         m_socket = -1;
         return false;
     }
+    if (connectRc < 0) {
+        struct pollfd pfd{};
+        pfd.fd = m_socket;
+        pfd.events = POLLOUT;
+        int ready = poll(&pfd, 1, kConnectTimeoutMs);
+        if (ready <= 0) {
+            LOG_ERROR("[HTTP] Connect timed out after " << kConnectTimeoutMs << "ms");
+            close(m_socket);
+            m_socket = -1;
+            return false;
+        }
+        int soErr = 0;
+        socklen_t soErrLen = sizeof(soErr);
+        if (getsockopt(m_socket, SOL_SOCKET, SO_ERROR, &soErr, &soErrLen) < 0 || soErr != 0) {
+            LOG_ERROR("[HTTP] Connection failed: " << strerror(soErr ? soErr : errno));
+            close(m_socket);
+            m_socket = -1;
+            return false;
+        }
+    }
+
+    // Restore blocking mode: sendAll(), parseResponseHeaders() and
+    // skipIcyMetadata() all assume blocking semantics. readRaw() explicitly
+    // passes MSG_DONTWAIT regardless, so it is unaffected either way.
+    fcntl(m_socket, F_SETFL, origFlags);
 
     LOG_DEBUG("[HTTP] Connected, sending request");
 
@@ -270,7 +320,37 @@ bool HttpStreamClient::parseResponseHeaders() {
     char c;
     int endSeq = 0;  // Track \r\n\r\n sequence
 
+    // Overall deadline, not a per-byte one: a peer trickling one byte every
+    // few seconds would pass any single poll() but should still eventually
+    // give up. See kHeaderTimeoutMs's comment above.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kHeaderTimeoutMs);
+
     while (true) {
+        auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remainingMs <= 0) {
+            LOG_ERROR("[HTTP] Timed out waiting for response headers");
+            return false;
+        }
+
+        struct pollfd pfd{};
+        pfd.fd = m_socket;
+        pfd.events = POLLIN;
+        int ready = poll(&pfd, 1, static_cast<int>(remainingMs));
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            LOG_ERROR("[HTTP] Poll error while reading headers: " << strerror(errno));
+            return false;
+        }
+        if (ready == 0) {
+            LOG_ERROR("[HTTP] Timed out waiting for response headers");
+            return false;
+        }
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            LOG_ERROR("[HTTP] Connection error while reading headers");
+            return false;
+        }
+
         ssize_t n = recv(m_socket, &c, 1, 0);
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
