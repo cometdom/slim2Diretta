@@ -44,7 +44,7 @@
 #include <sched.h>
 #include <cerrno>
 
-#define SLIM2DIRETTA_VERSION "1.4.35"
+#define SLIM2DIRETTA_VERSION "1.4.36"
 
 // Read /sys/devices/system/cpu/online and return the set of online CPU IDs.
 // Handles both ranges ("0-7") and lists ("0,2,4,6,8,10,12,14").
@@ -977,6 +977,21 @@ int main(int argc, char* argv[]) {
         auto otherCores = parseCoreList(config.cpuOther);
         if (!otherCores.empty()) {
             pinThreadToCores(otherCores, "Main");
+        }
+        // The first --cpu-other core is also handed to the SDK for its secondary
+        // threads. With a no-sleep thread mode those spin at real-time priority,
+        // so on a single shared core they starve our Main/Slimproto threads:
+        // startup stalls before HELO and Stop is handled late (seen on a Pi 5
+        // with --thread-mode 23 --cpu-other 1, kernel "rcu_preempt stall").
+        constexpr int NO_SLEEP_MODES = 2 | 4 | 2048;  // NoShortSleep, NoSleep4Core, NoSleepForce
+        if (otherCores.size() == 1 && (config.threadMode & NO_SLEEP_MODES)) {
+            LOG_WARN("--thread-mode " << config.threadMode << " includes a no-sleep mode "
+                     "(2/4/2048): the SDK threads on --cpu-other core " << otherCores.front()
+                     << " will spin at real-time priority and can starve slim2diretta's "
+                     "control threads on that core (slow startup, late Stop). Give "
+                     "--cpu-other a second core (e.g. --cpu-other "
+                     << otherCores.front() << "," << (otherCores.front() == 0 ? 1 : 0)
+                     << ": the SDK keeps the first core) or drop the no-sleep modes.");
         }
     }
 
