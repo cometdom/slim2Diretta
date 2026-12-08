@@ -93,6 +93,8 @@ LMS (network)
 - `--cpu-decode` (v1.3.3+) pins the audio/decode thread (HTTP receive → decode → push to ring buffer). When set, that thread is also raised to `SCHED_FIFO` priority via `g_rtPriority`, since the dedicated core makes that safe. Falls back to `--cpu-other` when empty (preserves v1.3.2 behaviour).
 - `--cpu-other` pins the main thread and the Slimproto TCP receive thread. Also serves as fallback target for the audio/decode thread when `--cpu-decode` is empty.
 
+**`--cpu-other` is shared with the SDK (v1.4.36 warning)**: its first core pins our Main/Slimproto threads *and* is passed to `Sync::open()` as the SDK's `cpuOther`. With a no-sleep `--thread-mode` (2/4/2048) the SDK's secondary threads spin at RT priority there, so a single-core `--cpu-other` starves our control threads (boot warmup stalls before HELO, `strm-q` handled late; kernel `rcu_preempt stall`). `main()` logs a `LOG_WARN` at startup in that case, suggesting `--cpu-other <core>,<other>` (the SDK keeps the first) or dropping the no-sleep modes. Found in Viking's Pi 5 logs (`--thread-mode 23 --cpu-other 1`).
+
 All three options are exposed via CLI and Web UI (CPU Affinity group, `cli_opts` config_type).
 
 **Buffer configuration** (v1.3.0+): `--pcm-buffer-seconds`, `--dsd-buffer-seconds`, `--pcm-prefill-ms`, `--dsd-prefill-ms`. Zero/empty means "use defaults" from the `DirettaBuffer` namespace. The override is applied in `configureRingPCM()`, `configureRingDSD()`, and `calculateAlignedPrefill()`. Exposed via CLI and Web UI (Buffer Configuration group).

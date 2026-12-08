@@ -2,6 +2,12 @@
 
 All notable changes to slim2diretta are documented in this file.
 
+## v1.4.36 (unreleased)
+
+### Added
+
+- **Startup warning for a CPU layout that starves slim2diretta's own threads** (found in Viking's logs: Pi 5, AudioLinux, `--thread-mode 23 --cpu-other 1`). The first `--cpu-other` core is used both for slim2diretta's Main/Slimproto threads and, passed to the SDK, for its secondary threads. With a no-sleep thread mode (2 NoShortSleep, 4 NoSleep4Core or 2048 NoSleepForce), those SDK threads spin at real-time priority, so a single shared core starves the control threads: startup stalled in the boot warmup before registering with the server (kernel `rcu_preempt self-detected stall` on that core; Roon found the player only after a minute or two) and Stop was handled about a second late. slim2diretta now logs a warning at startup in that case, suggesting a second `--cpu-other` core (e.g. `--cpu-other 1,0`; the SDK keeps the first one) or dropping the no-sleep modes. No behaviour change otherwise.
+
 ## v1.4.35 (2026-11-29)
 
 ### Fixed
