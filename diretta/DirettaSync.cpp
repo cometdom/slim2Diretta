@@ -1684,10 +1684,25 @@ void DirettaSync::pausePlayback() {
         return;
     }
 
-    playOutShutdownSilence(m_isDsdMode.load(std::memory_order_acquire) ? 30 : 10, 80);
+    // Fade out (PCM), then hold silence and stop the SDK — but KEEP the ring:
+    // it holds the music right after the pause point, and resume must start
+    // from there. Dropping it here (and again in resumePlayback) skipped
+    // forward by the whole buffer, i.e. --pcm-buffer-seconds (v1.4.37, Viking).
+    // m_paused is set as soon as the worker is on silence: getNewStream() then
+    // holds silence without popping, so a late callback before stop() takes
+    // effect can no longer replay music at full level (the reason the ring
+    // used to be dropped).
+    requestShutdownSilence(m_isDsdMode.load(std::memory_order_acquire) ? 30 : 10);
+    const int requested = m_silenceBuffersRemaining.load(std::memory_order_acquire);
+    auto start = std::chrono::steady_clock::now();
+    while (m_silenceBuffersRemaining.load(std::memory_order_acquire) >= requested &&
+           std::chrono::steady_clock::now() - start < std::chrono::milliseconds(80)) {
+        std::this_thread::yield();
+    }
+    m_paused = true;
+    m_silenceBuffersRemaining = 0;
 
     stop();
-    m_paused = true;
 }
 
 void DirettaSync::resumePlayback() {
@@ -1720,16 +1735,18 @@ void DirettaSync::resumePlayback() {
     m_stopRequested = false;
     m_silenceBuffersRemaining = 0;
 
-    // Clear stale buffer data and require fresh prefill
-    m_ringBuffer.clear();
-    m_prefillComplete = false;
+    // Keep the ring (it holds the music from the pause point on, see
+    // pausePlayback). Only re-arm the prefill if it no longer covers it.
+    if (m_ringBuffer.getAvailable() < m_prefillTarget) {
+        m_prefillComplete = false;
+    }
     m_fadeInRequest.store(FADE_ARM, std::memory_order_release);  // resumes in the middle of the music
 
     play();
-    m_paused = false;
+    m_paused = false;     // getNewStream() holds silence until this is cleared
     m_playing = true;
 
-    DIRETTA_LOG("Resumed - buffer cleared, waiting for prefill");
+    DIRETTA_LOG("Resumed from the pause point");
 }
 
 void DirettaSync::sendPreTransitionSilence() {
@@ -1996,14 +2013,15 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
         return true;
     }
 
-    // DoP pause hold (v1.4.6): for DoP, pausePlayback() does NOT stop the SDK
-    // (that would break the marker stream → crack on resume). Instead it leaves
-    // the SDK running and sets m_paused; here we emit continuous DoP silence
-    // without popping, so the DAC keeps DoP lock for the whole pause. PCM /
-    // native DSD still stop the SDK on pause, so this branch is never reached
-    // for them (getNewStream isn't called while stopped) — gated on
-    // m_cachedDopSilence for safety.
-    if (m_cachedDopSilence && m_paused.load(std::memory_order_acquire)) {
+    // Pause hold. DoP (v1.4.6): pausePlayback() does NOT stop the SDK (that
+    // would break the marker stream → crack on resume); it leaves the SDK
+    // running and sets m_paused, and here we emit continuous DoP silence
+    // without popping, so the DAC keeps DoP lock for the whole pause.
+    // PCM / native DSD (v1.4.37): the SDK is stopped while paused, but this
+    // branch still covers the moments between the end of the pause fade-out
+    // and stop(), and between play() and resumePlayback() clearing m_paused.
+    // The ring is kept across a pause, so nothing may be popped while paused.
+    if (m_paused.load(std::memory_order_acquire)) {
         fillSilence(dest, currentBytesPerBuffer);
         m_workerActive = false;
         return true;
