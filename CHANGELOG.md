@@ -2,11 +2,11 @@
 
 All notable changes to slim2diretta are documented in this file.
 
-## v1.4.37 (unreleased)
+## v1.4.37 (2026-12-09)
 
 ### Fixed
 
-- **Pause then Play skipped forward by the whole buffer** (reported by Viking: the skip matched his `--pcm-buffer-seconds`). For PCM and native DSD, `pausePlayback()` played the fade-out and then emptied the ring, and `resumePlayback()` emptied it again: everything buffered after the pause point — up to the whole ring, 3 s by default, 6 s at 176 kHz and above, or whatever `--pcm-buffer-seconds` sets — was never played. The ring was emptied so that a late SDK callback could not replay music at full level after the shutdown silence. The pause now keeps the ring: once the 10 ms fade-out has gone out, `m_paused` is set before `stop()`, and `getNewStream()` holds silence without popping whenever `m_paused` is set (previously DoP only), which covers that same late-callback window. Resume keeps the ring, re-arms the prefill only if it no longer covers it, and fades back in. Playback resumes where it paused, minus the 10 ms of the fade-out. DoP pause/resume is unchanged. Not yet verified on hardware.
+- **Pause then Play skipped forward by the whole buffer** (reported by Viking: the skip matched his `--pcm-buffer-seconds`). For PCM and native DSD, `pausePlayback()` played the fade-out and then emptied the ring, and `resumePlayback()` emptied it again: everything buffered after the pause point — up to the whole ring, 3 s by default, 6 s at 176 kHz and above, or whatever `--pcm-buffer-seconds` sets — was never played. The ring was emptied so that a late SDK callback could not replay music at full level after the shutdown silence. The pause now keeps the ring: once the 10 ms fade-out has gone out, `m_paused` is set before `stop()`, and `getNewStream()` holds silence without popping whenever `m_paused` is set (previously DoP only), which covers that same late-callback window. Resume keeps the ring, re-arms the prefill only if it no longer covers it, and fades back in. Playback resumes where it paused, minus the 10 ms of the fade-out. DoP pause/resume is unchanged. Released without a hardware test.
 
 ## v1.4.36 (2026-12-08)
 
