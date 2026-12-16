@@ -24,6 +24,7 @@
 #include <memory>
 #include <thread>
 #include <chrono>
+#include <algorithm>
 #include <atomic>
 #include <iomanip>
 #include <cstring>
@@ -44,7 +45,7 @@
 #include <sched.h>
 #include <cerrno>
 
-#define SLIM2DIRETTA_VERSION "1.4.37"
+#define SLIM2DIRETTA_VERSION "1.4.38"
 
 // Read /sys/devices/system/cpu/online and return the set of online CPU IDs.
 // Handles both ranges ("0-7") and lists ("0,2,4,6,8,10,12,14").
@@ -992,6 +993,19 @@ int main(int argc, char* argv[]) {
                      "--cpu-other a second core (e.g. --cpu-other "
                      << otherCores.front() << "," << (otherCores.front() == 0 ? 1 : 0)
                      << ": the SDK keeps the first core) or drop the no-sleep modes.");
+        }
+        // --cpu-decode makes the decode thread SCHED_FIFO; on a core shared with
+        // --cpu-other it can delay the Slimproto thread (and so every server
+        // command) while it fills the buffer (Viking: --cpu-decode 2 --cpu-other 2).
+        auto decodeCores = parseCoreList(config.cpuDecode);
+        for (int c : decodeCores) {
+            if (std::find(otherCores.begin(), otherCores.end(), c) != otherCores.end()) {
+                LOG_WARN("--cpu-decode and --cpu-other share core " << c << ": the decode "
+                         "thread runs at real-time priority there and can delay server "
+                         "commands (pause, stop...). Use separate cores, or leave "
+                         "--cpu-decode out so decoding follows --cpu-other at normal priority.");
+                break;
+            }
         }
     }
 
@@ -1979,7 +1993,12 @@ int main(int argc, char* argv[]) {
                                         logRtEvents(direttaPtr);
                                         size_t fw = written /
                                             (sizeof(int32_t) * detectedChannels);
-                                        if (fw == 0) continue;
+                                        if (fw == 0) {
+                                            // Refused (pause/stop in progress): don't spin
+                                            std::this_thread::sleep_for(
+                                                std::chrono::milliseconds(1));
+                                            continue;
+                                        }
                                         decodeCachePos += fw * detectedChannels;
                                     }
                                     direttaOpened = false;
@@ -2206,6 +2225,20 @@ int main(int argc, char* argv[]) {
                                     decodeCachePos += framesWritten * detectedChannels;
                                     pushedFrames += framesWritten;
                                     pushed += framesWritten;
+                                }
+                                // Nothing accepted although the ring has room:
+                                // DirettaSync is refusing input (pause or stop
+                                // in progress, target offline). Yield instead of
+                                // looping straight back: this thread can be
+                                // SCHED_FIFO (--cpu-decode), and with a full
+                                // cache the HTTP read below doesn't wait either,
+                                // so it spun at 100% and starved the Slimproto
+                                // thread on the same core — the pause command
+                                // then took effect only once the ring ran dry
+                                // (v1.4.38, Viking: --cpu-decode 2 --cpu-other 2).
+                                if (pushed == 0) {
+                                    std::this_thread::sleep_for(
+                                        std::chrono::milliseconds(1));
                                 }
                             } else {
                                 // Buffer full - sleep briefly, then loop back

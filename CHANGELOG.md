@@ -2,6 +2,16 @@
 
 All notable changes to slim2diretta are documented in this file.
 
+## v1.4.38 (unreleased)
+
+### Fixed
+
+- **Pause took effect only once the buffer had run dry, with `--cpu-decode` on the same core as `--cpu-other`** (Viking: Pi 5, AudioLinux confining slim2diretta to cores 2-3, `--cpu-decode 2 --cpu-other 2`; the watchdog logged `strm-p (pause) unresponsive for 4030 ms`, then a buffer underrun, music playing on for the whole buffer after Pause). As soon as a pause starts, `DirettaSync` refuses new audio; the audio thread's main push (PHASE 4) then got nothing accepted and looped straight back without waiting — and with a full decode cache the HTTP read doesn't wait either — so the thread spun at 100%. With `--cpu-decode` it runs at real-time priority, so on a core shared with the Slimproto thread it starved the very thread that was executing the pause, which could only finish once the ring had played out. The push now waits 1 ms when nothing was accepted, as it already did when the ring was full; same for the format-change cache drain. Not specific to v1.4.37: the spin existed before, and only blocks when the decode thread shares a core with the Slimproto thread.
+
+### Added
+
+- **Startup warning when `--cpu-decode` and `--cpu-other` share a core.** `--cpu-decode` raises the decode thread to real-time priority; on the Slimproto thread's core it can delay server commands (pause, stop…) while it fills the buffer. The warning suggests separate cores, or leaving `--cpu-decode` out so decoding follows `--cpu-other` at normal priority.
+
 ## v1.4.37 (2026-12-09)
 
 ### Fixed
