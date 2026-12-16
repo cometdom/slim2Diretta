@@ -2,7 +2,7 @@
 
 All notable changes to slim2diretta are documented in this file.
 
-## v1.4.38 (unreleased)
+## v1.4.38 (2026-12-16)
 
 ### Fixed
 
