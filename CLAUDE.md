@@ -95,6 +95,8 @@ LMS (network)
 
 **`--cpu-other` is shared with the SDK (v1.4.36 warning)**: its first core pins our Main/Slimproto threads *and* is passed to `Sync::open()` as the SDK's `cpuOther`. With a no-sleep `--thread-mode` (2/4/2048) the SDK's secondary threads spin at RT priority there, so a single-core `--cpu-other` starves our control threads (boot warmup stalls before HELO, `strm-q` handled late; kernel `rcu_preempt stall`). `main()` logs a `LOG_WARN` at startup in that case, suggesting `--cpu-other <core>,<other>` (the SDK keeps the first) or dropping the no-sleep modes. Found in Viking's Pi 5 logs (`--thread-mode 23 --cpu-other 1`).
 
+**`--cpu-decode` sharing a core with `--cpu-other` (v1.4.38)**: the decode thread is SCHED_FIFO when `--cpu-decode` is set, so on the Slimproto thread's core any busy loop starves server commands. v1.4.38 fixed the one that bit (PHASE 4 push looping without a wait when `sendAudio()` refuses input — pause/stop in progress — with a full cache, so no HTTP `poll()` wait either: pause executed only after the ring ran dry, Viking `--cpu-decode 2 --cpu-other 2`), plus the format-change drain's `fw == 0` busy `continue`; both now sleep 1 ms. Startup `LOG_WARN` when the two options share a core. Any new push loop must wait when `sendAudio()` returns 0.
+
 All three options are exposed via CLI and Web UI (CPU Affinity group, `cli_opts` config_type).
 
 **Buffer configuration** (v1.3.0+): `--pcm-buffer-seconds`, `--dsd-buffer-seconds`, `--pcm-prefill-ms`, `--dsd-prefill-ms`. Zero/empty means "use defaults" from the `DirettaBuffer` namespace. The override is applied in `configureRingPCM()`, `configureRingDSD()`, and `calculateAlignedPrefill()`. Exposed via CLI and Web UI (Buffer Configuration group).
