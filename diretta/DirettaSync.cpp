@@ -82,9 +82,9 @@ public:
         if (reconfiguring.load(std::memory_order_acquire)) {
             return;
         }
-        // C2: acq_rel ensures increment is visible to beginReconfigure() on all architectures
-        users_.fetch_add(1, std::memory_order_acq_rel);
-        if (reconfiguring.load(std::memory_order_acquire)) {
+        // seq_cst pairs with beginReconfigure() so neither side can miss the other under StoreLoad reordering.
+        users_.fetch_add(1, std::memory_order_seq_cst);
+        if (reconfiguring.load(std::memory_order_seq_cst)) {
             // C2: bail-out - never entered guarded section, relaxed is safe
             users_.fetch_sub(1, std::memory_order_relaxed);
             return;
@@ -2249,8 +2249,8 @@ bool DirettaSync::startSyncWorker() {
 //=============================================================================
 
 void DirettaSync::beginReconfigure() {
-    m_reconfiguring.store(true, std::memory_order_release);
-    while (m_ringUsers.load(std::memory_order_acquire) > 0) {
+    m_reconfiguring.store(true, std::memory_order_seq_cst);
+    while (m_ringUsers.load(std::memory_order_seq_cst) > 0) {
         std::this_thread::yield();
     }
 }

@@ -2,6 +2,12 @@
 
 All notable changes to slim2diretta are documented in this file.
 
+## v1.4.39 (2026-12-30)
+
+### Fixed
+
+- **`RingAccessGuard`/`beginReconfigure()` handshake could let an audio read and a ring resize/clear run concurrently**, ported from DirettaRendererUPnP v2.5.32 (issue #103/PR #104, carlosqwqqwq — same shared `diretta/DirettaSync.cpp` bridge architecture, identical bug). Both sides announce intent by writing their own atomic and then reading the other's (`RingAccessGuard`'s `users_.fetch_add()` then re-checking `reconfiguring`; `beginReconfigure()`'s `m_reconfiguring.store(true)` then spinning on `m_ringUsers`) — a Dekker-style pattern that `acquire`/`release` alone does not protect against StoreLoad reordering on x86-64 TSO, ARM64 or RISC-V: each side could observe the other's pre-write state and believe it had exclusive access at the same time. Fixed by raising both sides of the handshake to `memory_order_seq_cst`; the bail-out and destructor decrements don't carry the exclusion guarantee and are correctly left alone, same as in DRUP's fix. Verified: clean build. No unit test suite in this repo to run against DirettaSync (same as prior ports of this file) — the race itself was reproduced and confirmed fixed in DRUP's own isolated repro against the identical pattern.
+
 ## v1.4.38 (2026-12-16)
 
 ### Fixed
